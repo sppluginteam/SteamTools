@@ -1,0 +1,103 @@
+# vim: set sts=2 ts=8 sw=2 tw=99 et ft=python:
+import os
+
+# --- SafetyHook -----------------------------------------------------------------
+# SourceMod's CDetour is built on top of safetyhook, which handles both x86 and
+# x86_64.  Build safetyhook as a static library straight out of the SourceMod
+# tree so that the extension does not have to ship a shared object next to it.
+sh_root = os.path.join(SteamTools.sm_root, 'public', 'safetyhook')
+
+libsafetyhook = builder.StaticLibraryProject('safetyhook')
+libsafetyhook.sources += [
+  os.path.join(sh_root, 'src', 'allocator.cpp'),
+  os.path.join(sh_root, 'src', 'easy.cpp'),
+  os.path.join(sh_root, 'src', 'inline_hook.cpp'),
+  os.path.join(sh_root, 'src', 'mid_hook.cpp'),
+  os.path.join(sh_root, 'src', 'utility.cpp'),
+  os.path.join(sh_root, 'src', 'vmt_hook.cpp'),
+  os.path.join(sh_root, 'zydis', 'Zydis.c'),
+]
+
+sh_binary = libsafetyhook.Configure(builder.cxx, 'safetyhook',
+                                    'Release - {0}'.format(builder.cxx.target.arch))
+sh_cxx = sh_binary.compiler
+# safetyhook is third-party; compile it with its own flag set.
+sh_cxx.cxxflags = []
+sh_cxx.cflags = []
+sh_cxx.defines = []
+sh_cxx.includes = []
+sh_cxx.cxxincludes = []
+
+if builder.options.debug != '1':
+  sh_cxx.defines += ['NDEBUG']
+
+if sh_cxx.target.platform == 'windows':
+  sh_cxx.cflags += ['/W4']
+  sh_cxx.cflags += ['/MTd' if builder.options.debug == '1' else '/MT']
+  sh_cxx.cxxflags += ['/EHsc', '/permissive-', '/std:c++17']
+  sh_binary.sources += [os.path.join(sh_root, 'src', 'os.windows.cpp')]
+elif sh_cxx.target.platform == 'linux':
+  sh_cxx.cflags += ['-fPIC', '-Wall', '-Wno-unused-function', '-Wno-unused-const-variable']
+  sh_cxx.cflags += ['-m64' if sh_cxx.target.arch == 'x86_64' else '-m32']
+  sh_cxx.cxxflags += ['-std=c++17', '-Wno-format']
+  sh_binary.sources += [os.path.join(sh_root, 'src', 'os.linux.cpp')]
+
+sh_cxx.includes += [os.path.join(sh_root, 'include'), os.path.join(sh_root, 'zydis')]
+safetyhook_tasks = builder.Add(libsafetyhook)
+
+# --- SteamTools extension ------------------------------------------------------
+project = SteamTools.HL2Project(builder, 'steamtools.ext')
+project.sources += [
+  'extension.cpp',
+  'stgameserver.cpp',
+  'stgamedata.cpp',
+  'stforwards.cpp',
+  'gsnatives.cpp',
+  'stgshooks.cpp',
+  'stgsdetours.cpp',
+  'ssnatives.cpp',
+  'gcnatives.cpp',
+  'sthttp.cpp',
+  'sthttprequest.cpp',
+  'stgchooks.cpp',
+  os.path.join(SteamTools.sm_root, 'public', 'CDetour', 'detours.cpp'),
+  os.path.join(SteamTools.sm_root, 'public', 'smsdk_ext.cpp'),
+]
+
+binary = SteamTools.HL2Config(project, builder.cxx, 'steamtools.ext')
+
+# The Steam API headers all come from the Steamworks SDK; the extension is
+# built with META_NO_HL2SDK, so no HL2SDK is required.
+binary.compiler.defines += ['META_NO_HL2SDK', 'SOURCEMOD_BUILD', 'VERSION_SAFE_STEAM_API_INTERFACES']
+
+# Let CI bake the generated release version into the binary. The value is passed
+# as an unquoted token and stringized in smsdk_config.h, avoiding shell-quoting
+# differences between MSVC and gcc/clang.
+if builder.options.version:
+  binary.compiler.defines += ['SMEXT_CONF_VERSION_OVERRIDE={0}'.format(builder.options.version)]
+
+binary.compiler.cxxincludes += [os.path.join(SteamTools.steamworks_root, 'public', 'steam')]
+binary.compiler.cxxincludes += [os.path.join(SteamTools.sm_root, 'public', 'safetyhook', 'include')]
+
+# Link the matching-arch safetyhook static library.
+for task in safetyhook_tasks:
+  if task.target.arch == binary.compiler.target.arch:
+    binary.compiler.linkflags += [task.binary]
+    break
+
+steamworks_bin = os.path.join(SteamTools.steamworks_root, 'redistributable_bin')
+arch = binary.compiler.target.arch
+
+if binary.compiler.target.platform == 'linux':
+  if arch == 'x86_64':
+    binary.compiler.postlink += [os.path.join(steamworks_bin, 'linux64', 'libsteam_api.so')]
+  else:
+    binary.compiler.postlink += [os.path.join(steamworks_bin, 'linux32', 'libsteam_api.so')]
+
+if binary.compiler.target.platform == 'windows':
+  if arch == 'x86_64':
+    binary.compiler.postlink += [os.path.join(steamworks_bin, 'win64', 'steam_api64.lib')]
+  else:
+    binary.compiler.postlink += [os.path.join(steamworks_bin, 'steam_api.lib')]
+
+SteamTools.extensions += builder.Add(project)

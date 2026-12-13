@@ -1,0 +1,66 @@
+/*
+    This file is part of SourcePawn SteamTools.
+
+    SourcePawn SteamTools is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, as per version 3 of the License.
+
+    SourcePawn SteamTools is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with SourcePawn SteamTools.  If not, see <http://www.gnu.org/licenses/>.
+	
+	Author: Kyle Sanderson (KyleS).
+*/
+
+#pragma once
+
+#include <steam_api.h>
+
+class ISteamGameCoordinator;
+class ISteamGameServer014;
+class ISteamNetworkingSockets012;
+
+#if defined(STEAM_API_INTERNAL_H) || !defined(STEAM_API_EXPORTS)
+	S_API ISteamClient *g_pSteamClientGameServer; /* This is awful. */
+#endif
+
+class SteamToolsGameServer
+{
+	public:
+		SteamToolsGameServer();
+		~SteamToolsGameServer();
+
+	public:
+		ISteamClient *GetSteamClient(void);
+		ISteamGameServer *GetGameServer(void);
+		ISteamGameServer014 *GetGameServer014(void);
+		ISteamNetworkingSockets012 *GetNetworkingSockets012(void);
+		ISteamUtils *GetUtils(void);
+		ISteamNetworking *GetNetworking(void);
+		ISteamGameServerStats *GetServerStats(void);
+		ISteamHTTP *GetHTTP(void);
+		ISteamMatchmaking *GetMatchmaking(void);
+		ISteamGameCoordinator *GetGameCoordinator(void);
+
+	public:
+		void Reset(void);
+		const char *GetLibraryPath(void);
+	private:
+		void GetUserAndPipe(HSteamUser &hSteamUser, HSteamPipe &hSteamPipe);
+	private:
+		ISteamClient *m_pClient;
+		ISteamGameServer *m_pGameServer;
+		ISteamGameServer014 *m_pGameServer014;
+		ISteamNetworkingSockets012 *m_pNetworkingSockets012;
+		ISteamUtils *m_pUtils;
+		ISteamNetworking *m_pNetworking;
+		ISteamGameServerStats *m_pStats;
+		ISteamHTTP *m_pHTTP;
+		ISteamMatchmaking *m_pMatchmaking;
+		ISteamGameCoordinator *m_pGC;
+		bool loaded;
+};
