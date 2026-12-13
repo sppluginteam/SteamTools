@@ -1,0 +1,197 @@
+name: Build SteamTools
+
+on:
+  push:
+    branches: [master]
+    tags: ['v*']
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  # Steamworks SDK 1.32
+  STEAMWORKS_SDK_COMMIT: 3aa76d12fa787eec528e404fb7d9268bb02eaf28
+
+jobs:
+  build:
+    name: ${{ matrix.os }} / SM ${{ matrix.sm }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-22.04]
+        sm: ['1.12', '1.13']
+        include:
+          - sm: '1.12'
+            sm_ref: '1.12-dev'
+          - sm: '1.13'
+            # SourceMod 1.13 lives on master.
+            sm_ref: 'master'
+    steps:
+      - name: Checkout SteamTools
+        uses: actions/checkout@v4
+
+      - name: Checkout SourceMod ${{ matrix.sm_ref }}
+        uses: actions/checkout@v4
+        with:
+          repository: alliedmodders/sourcemod
+          ref: ${{ matrix.sm_ref }}
+          path: deps/sourcemod
+          submodules: recursive
+
+      - name: Checkout Steamworks SDK
+        uses: actions/checkout@v4
+        with:
+          repository: rlabrecque/SteamworksSDK
+          ref: ${{ env.STEAMWORKS_SDK_COMMIT }}
+          path: deps/steamworkssdk
+          submodules: recursive
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install AMBuild
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install --upgrade git+https://github.com/alliedmodders/ambuild
+
+      - name: Install 32-bit toolchain (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-multilib g++-multilib libstdc++6:i386
+
+      - name: Build (x86 + x64) - Windows
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: build.bat --no-zip
+
+      - name: Build (x86 + x64) - Linux
+        if: runner.os == 'Linux'
+        env:
+          PYTHON: python
+        run: |
+          chmod +x ./build.sh
+          ./build.sh --no-archive
+
+      - name: Upload dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.os }}-sm${{ matrix.sm }}
+          path: dist/
+          if-no-files-found: error
+
+  compile-plugins:
+    name: Compile example plugins (SM ${{ matrix.sm }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        sm: ['1.12', '1.13']
+        include:
+          - sm: '1.12'
+            sm_ref: '1.12-dev'
+          - sm: '1.13'
+            sm_ref: 'master'
+    steps:
+      - name: Checkout SteamTools
+        uses: actions/checkout@v4
+
+      - name: Checkout SourceMod ${{ matrix.sm_ref }}
+        uses: actions/checkout@v4
+        with:
+          repository: alliedmodders/sourcemod
+          ref: ${{ matrix.sm_ref }}
+          path: deps/sourcemod
+
+      - name: Compile Pawn plugins
+        run: |
+          mkdir -p compiled
+          status=0
+          for f in plugin/*.sp; do
+            echo "::group::${f}"
+            docker run --rm -v "${{ github.workspace }}:/work" -w /work \
+              ghcr.io/alliedmodders/sourcemod-spcomp:${{ matrix.sm_ref }} \
+              -i Pawn/includes -i deps/sourcemod/plugins/include \
+              "${f}" -o "compiled/$(basename "${f%.sp}.smx")" \
+              || status=1
+            echo "::endgroup::"
+          done
+          exit "${status}"
+
+  release:
+    name: Release packages
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [build, compile-plugins]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout SteamTools
+        uses: actions/checkout@v4
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: artifacts
+
+      - name: Extract version
+        id: version
+        run: |
+          VERSION=$(grep -oP 'SMEXT_CONF_VERSION\s+"\K[^"]+' Extension/sdk/smsdk_config.h)
+          echo "VERSION=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Detected version: ${VERSION}"
+
+      - name: Assemble per-SM-version / per-OS archives
+        env:
+          VERSION: ${{ steps.version.outputs.VERSION }}
+        run: |
+          set -euo pipefail
+          mkdir -p packages
+          for SM in 1.12 1.13; do
+            for OSNAME in windows linux; do
+              # Runner labels are windows-2022 / ubuntu-22.04.
+              case "$OSNAME" in
+                windows) SRC="artifacts/dist-windows-2022-sm${SM}" ;;
+                linux)   SRC="artifacts/dist-ubuntu-22.04-sm${SM}" ;;
+              esac
+              EXT=dll
+              [[ "$OSNAME" == "linux" ]] && EXT=so
+              STAGE="stage/sm${SM}-${OSNAME}"
+              mkdir -p "$STAGE"
+              cp -a "$SRC/addons" "$STAGE/addons"
+              [[ -f "$STAGE/addons/sourcemod/extensions/steamtools.ext.${EXT}" ]] \
+                || { echo "[ERROR] 32-bit binary missing for ${SM}/${OSNAME}." >&2; exit 1; }
+              [[ -f "$STAGE/addons/sourcemod/extensions/x64/steamtools.ext.${EXT}" ]] \
+                || { echo "[ERROR] 64-bit binary missing for ${SM}/${OSNAME}." >&2; exit 1; }
+              [[ -f "$STAGE/addons/sourcemod/extensions/steamtools.autoload" ]] \
+                || : > "$STAGE/addons/sourcemod/extensions/steamtools.autoload"
+              [[ -f "$STAGE/addons/sourcemod/scripting/include/steamtools.inc" ]] \
+                || { echo "[ERROR] include file missing for ${SM}/${OSNAME}." >&2; exit 1; }
+              (cd "$STAGE" && zip -qr "../../packages/SteamTools-${VERSION}-sm${SM}-${OSNAME}.zip" addons)
+              rm -rf "$STAGE"
+            done
+          done
+          echo "Created packages:"
+          ls -l packages
+
+      - name: Create source archive
+        run: git archive --format=zip --output="SteamTools-${{ steps.version.outputs.VERSION }}-source.zip" HEAD
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.VERSION }}
+          name: SteamTools v${{ steps.version.outputs.VERSION }}
+          make_latest: true
+          files: |
+            packages/SteamTools-*-sm1.12-*.zip
+            packages/SteamTools-*-sm1.13-*.zip
+            SteamTools-*-source.zip
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
