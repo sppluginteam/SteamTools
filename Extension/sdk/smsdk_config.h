@@ -50,7 +50,7 @@
 #define SMEXT_CONF_VERSION_STR(x)	SMEXT_CONF_VERSION_STR_(x)
 #define SMEXT_CONF_VERSION			SMEXT_CONF_VERSION_STR(SMEXT_CONF_VERSION_OVERRIDE)
 #else
-#define SMEXT_CONF_VERSION		"1.0"
+#define SMEXT_CONF_VERSION		"1.0.0"
 #endif
 #define SMEXT_CONF_AUTHOR		"SteamTools contributors"
 #define SMEXT_CONF_URL			"https://github.com/sppluginteam/SteamTools"
